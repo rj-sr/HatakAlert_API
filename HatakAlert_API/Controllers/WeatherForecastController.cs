@@ -1,3 +1,4 @@
+using HatakAlert_API.Models;
 using Microsoft.AspNetCore.Mvc;
 
 namespace HatakAlert_API.Controllers
