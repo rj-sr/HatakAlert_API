@@ -1,8 +1,18 @@
+using System;
 using System.Data;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Data.SqlClient;
 using HatakAlert_API.Data;
 using HatakAlert_API.Models;
+
+using System.IO;
+using Microsoft.AspNetCore.Hosting;
+using System.Net.Http;
+using System.Net.Http.Json;
+using System.Text.Json;
 
 namespace HatakAlert_API.Controllers;
 
@@ -11,10 +21,12 @@ namespace HatakAlert_API.Controllers;
 public sealed class TowRecordController : ControllerBase
 {
     private readonly ISqlStoredProcedureExecutor _spExecutor;
+    private readonly IWebHostEnvironment _webHostEnvironment;
 
-    public TowRecordController(ISqlStoredProcedureExecutor spExecutor)
+    public TowRecordController(ISqlStoredProcedureExecutor spExecutor, IWebHostEnvironment webHostEnvironment)
     {
         _spExecutor = spExecutor;
+        _webHostEnvironment = webHostEnvironment;
     }
 
     /// <summary>
@@ -23,10 +35,17 @@ public sealed class TowRecordController : ControllerBase
     [HttpGet]
     public async Task<IActionResult> GetAllTowRecords(CancellationToken cancellationToken)
     {
+        var facilityId = await GetUserFacilityIdAsync(cancellationToken);
+        
+        var parameters = facilityId != null 
+            ? new[] { new SqlParameter("@ImpoundFacilityId", facilityId) } 
+            : null;
+
         var records = await _spExecutor.QueryAsync(
             "sp_GetAllTowRecords",
             MapToDetailDto,
-            cancellationToken: cancellationToken);
+            parameters,
+            cancellationToken);
 
         return Ok(records);
     }
@@ -42,9 +61,12 @@ public sealed class TowRecordController : ControllerBase
             return BadRequest(new { message = "TowRecordId is required." });
         }
 
+        var facilityId = await GetUserFacilityIdAsync(cancellationToken);
+
         var parameters = new[]
         {
-            new SqlParameter("@TowRecordId", id)
+            new SqlParameter("@TowRecordId", id),
+            new SqlParameter("@ImpoundFacilityId", (object?)facilityId ?? DBNull.Value)
         };
 
         var record = await _spExecutor.QuerySingleOrDefaultAsync(
@@ -70,6 +92,29 @@ public sealed class TowRecordController : ControllerBase
         if (string.IsNullOrWhiteSpace(id))
         {
             return BadRequest(new { message = "TowRecordId is required." });
+        }
+
+        var facilityId = await GetUserFacilityIdAsync(cancellationToken);
+
+        // First, check if the record exists and matches the user's facility (if isolated)
+        if (facilityId != null)
+        {
+            var checkParams = new[]
+            {
+                new SqlParameter("@TowRecordId", id),
+                new SqlParameter("@ImpoundFacilityId", facilityId)
+            };
+
+            var record = await _spExecutor.QuerySingleOrDefaultAsync(
+                "sp_GetTowRecordById",
+                MapToDetailDto,
+                checkParams,
+                cancellationToken);
+
+            if (record is null)
+            {
+                return NotFound(new { message = $"Tow record not found for ID '{id}'." });
+            }
         }
 
         var parameters = new[]
@@ -110,6 +155,52 @@ public sealed class TowRecordController : ControllerBase
             return BadRequest(new { message = "Plate number is required." });
         }
 
+        var facilityId = await GetUserFacilityIdAsync(cancellationToken);
+        if (facilityId != null && request.ImpoundFacilityId != facilityId)
+        {
+            return BadRequest(new { message = $"You can only create tow records for your assigned facility: '{facilityId}'." });
+        }
+
+        // Handle base64 photo upload
+        string finalPhotoUrl = request.PhotoEvidenceUrl;
+        if (!string.IsNullOrWhiteSpace(request.PhotoBase64))
+        {
+            try
+            {
+                var base64Data = request.PhotoBase64;
+                if (base64Data.Contains(","))
+                {
+                    base64Data = base64Data.Split(',')[1];
+                }
+
+                var imageBytes = Convert.FromBase64String(base64Data);
+                var extension = !string.IsNullOrWhiteSpace(request.PhotoExtension) 
+                    ? request.PhotoExtension.Trim() 
+                    : ".jpg";
+
+                if (!extension.StartsWith("."))
+                {
+                    extension = "." + extension;
+                }
+
+                var uploadsFolder = Path.Combine(_webHostEnvironment.WebRootPath ?? Path.Combine(Directory.GetCurrentDirectory(), "wwwroot"), "uploads", "evidence");
+                if (!Directory.Exists(uploadsFolder))
+                {
+                    Directory.CreateDirectory(uploadsFolder);
+                }
+
+                var uniqueFileName = $"{Guid.NewGuid()}{extension}";
+                var filePath = Path.Combine(uploadsFolder, uniqueFileName);
+                await System.IO.File.WriteAllBytesAsync(filePath, imageBytes, cancellationToken);
+
+                finalPhotoUrl = $"/uploads/evidence/{uniqueFileName}";
+            }
+            catch (Exception ex)
+            {
+                return StatusCode(500, new { message = $"Error saving uploaded evidence photo: {ex.Message}" });
+            }
+        }
+
         var outputParam = new SqlParameter("@NewTowRecordId", SqlDbType.VarChar, 50)
         {
             Direction = ParameterDirection.Output
@@ -124,7 +215,7 @@ public sealed class TowRecordController : ControllerBase
             new SqlParameter("@StreetAddress", request.StreetAddress),
             new SqlParameter("@Longitude", request.Longitude),
             new SqlParameter("@Latitude", request.Latitude),
-            new SqlParameter("@PhotoEvidenceUrl", request.PhotoEvidenceUrl),
+            new SqlParameter("@PhotoEvidenceUrl", finalPhotoUrl),
             new SqlParameter("@TotalFineAmount", request.TotalFineAmount),
             outputParam
         };
@@ -142,10 +233,109 @@ public sealed class TowRecordController : ControllerBase
             return StatusCode(500, new { message = "Failed to create tow record in database." });
         }
 
+        // Trigger asynchronous background owner alert
+        _ = Task.Run(() => SendTowingSmsAlertAsync(createdRecord.PlateNumber, createdRecord.ImpoundFacilityName, createdRecord.ViolationName));
+
         return CreatedAtAction(
             nameof(GetTowRecordById),
             new { id = generatedId },
             createdRecord);
+    }
+
+    private async Task SendTowingSmsAlertAsync(string plateNumber, string facilityName, string violationName)
+    {
+        try
+        {
+            using var client = new HttpClient();
+            
+            // 1. Fetch from Mock LTO API
+            var ltoUrl = $"https://mocklto-api.onrender.com/api/lto-vehicle-records/by-plate/{Uri.EscapeDataString(plateNumber)}";
+            var ltoResponse = await client.GetAsync(ltoUrl);
+            if (!ltoResponse.IsSuccessStatusCode)
+            {
+                return;
+            }
+
+            var jsonString = await ltoResponse.Content.ReadAsStringAsync();
+            using var doc = JsonDocument.Parse(jsonString);
+            var root = doc.RootElement;
+
+            // Find contact/phone number field dynamically
+            string? contactNumber = null;
+            if (root.TryGetProperty("mobileNumber", out var mobileProp))
+            {
+                contactNumber = mobileProp.GetString();
+            }
+
+            if (string.IsNullOrWhiteSpace(contactNumber))
+            {
+                foreach (var prop in root.EnumerateObject())
+                {
+                    var name = prop.Name.ToLower();
+                    if (name.Contains("contact") || name.Contains("phone") || name.Contains("mobile") || name.Equals("number"))
+                    {
+                        contactNumber = prop.Value.GetString();
+                        break;
+                    }
+                }
+            }
+
+            // Fallback check if it was nested under registeredOwner
+            if (string.IsNullOrWhiteSpace(contactNumber) && root.TryGetProperty("registeredOwner", out var ownerElement))
+            {
+                foreach (var prop in ownerElement.EnumerateObject())
+                {
+                    var name = prop.Name.ToLower();
+                    if (name.Contains("contact") || name.Contains("phone") || name.Contains("mobile"))
+                    {
+                        contactNumber = prop.Value.GetString();
+                        break;
+                    }
+                }
+            }
+
+            if (string.IsNullOrWhiteSpace(contactNumber))
+            {
+                if (root.TryGetProperty("registeredOwnerContactNumber", out var rocnProp))
+                {
+                    contactNumber = rocnProp.GetString();
+                }
+                else if (root.TryGetProperty("contactNumber", out var cnProp))
+                {
+                    contactNumber = cnProp.GetString();
+                }
+            }
+
+            if (string.IsNullOrWhiteSpace(contactNumber))
+            {
+                return;
+            }
+
+            // Sanitize number: remove spaces for SMS API compatibility
+            contactNumber = contactNumber.Replace(" ", "").Trim();
+
+            // 2. Post SMS using eMessage API
+            var smsUrl = "https://ws-message.e.gov.ph/messaging/v1/sms/push";
+            var message = $"HatakAlert: Your vehicle with Plate Number {plateNumber} has been towed to {facilityName} due to {violationName}. Please visit the HatakAlert portal to settle your fine.";
+            
+            var smsPayload = new
+            {
+                number = contactNumber,
+                message = message
+            };
+
+            using var smsRequest = new HttpRequestMessage(HttpMethod.Post, smsUrl)
+            {
+                Content = JsonContent.Create(smsPayload)
+            };
+            smsRequest.Headers.Add("X-EMESSAGE-Auth", "40419e47290ae8488a0a796b7c4c66aa");
+
+            await client.SendAsync(smsRequest);
+        }
+        catch (Exception)
+        {
+            // Fail silently to prevent crashing CreateTowRecord response
+        }
     }
 
     /// <summary>
@@ -159,9 +349,12 @@ public sealed class TowRecordController : ControllerBase
             return BadRequest(new { message = "Plate number query parameter is required." });
         }
 
+        var facilityId = await GetUserFacilityIdAsync(cancellationToken);
+
         var parameters = new[]
         {
-            new SqlParameter("@PlateNumber", plate)
+            new SqlParameter("@PlateNumber", plate),
+            new SqlParameter("@ImpoundFacilityId", (object?)facilityId ?? DBNull.Value)
         };
 
         var records = await _spExecutor.QueryAsync(
@@ -182,6 +375,29 @@ public sealed class TowRecordController : ControllerBase
         if (request is null)
         {
             return BadRequest(new { message = "Invalid status request body." });
+        }
+
+        var facilityId = await GetUserFacilityIdAsync(cancellationToken);
+
+        // Check if the record exists and belongs to the user's facility (if isolated)
+        if (facilityId != null)
+        {
+            var checkParams = new[]
+            {
+                new SqlParameter("@TowRecordId", id),
+                new SqlParameter("@ImpoundFacilityId", facilityId)
+            };
+
+            var record = await _spExecutor.QuerySingleOrDefaultAsync(
+                "sp_GetTowRecordById",
+                MapToDetailDto,
+                checkParams,
+                cancellationToken);
+
+            if (record is null)
+            {
+                return NotFound(new { message = $"Tow record '{id}' not found or you do not have permission to modify it." });
+            }
         }
 
         var parameters = new[]
@@ -215,6 +431,29 @@ public sealed class TowRecordController : ControllerBase
         if (request is null)
         {
             return BadRequest(new { message = "Invalid payment checkout request payload." });
+        }
+
+        var facilityId = await GetUserFacilityIdAsync(cancellationToken);
+
+        // Check if the record exists and belongs to the user's facility (if isolated)
+        if (facilityId != null)
+        {
+            var checkParams = new[]
+            {
+                new SqlParameter("@TowRecordId", id),
+                new SqlParameter("@ImpoundFacilityId", facilityId)
+            };
+
+            var record = await _spExecutor.QuerySingleOrDefaultAsync(
+                "sp_GetTowRecordById",
+                MapToDetailDto,
+                checkParams,
+                cancellationToken);
+
+            if (record is null)
+            {
+                return NotFound(new { message = $"Tow record '{id}' not found or you do not have permission to process payment for it." });
+            }
         }
 
         var paramTransactionId = new SqlParameter("@PaymentTransactionId", SqlDbType.VarChar, 50) { Direction = ParameterDirection.Output };
@@ -257,6 +496,29 @@ public sealed class TowRecordController : ControllerBase
     [HttpDelete("{id}")]
     public async Task<IActionResult> DeleteTowRecord(string id, CancellationToken cancellationToken)
     {
+        var facilityId = await GetUserFacilityIdAsync(cancellationToken);
+
+        // Check if the record exists and belongs to the user's facility (if isolated)
+        if (facilityId != null)
+        {
+            var checkParams = new[]
+            {
+                new SqlParameter("@TowRecordId", id),
+                new SqlParameter("@ImpoundFacilityId", facilityId)
+            };
+
+            var record = await _spExecutor.QuerySingleOrDefaultAsync(
+                "sp_GetTowRecordById",
+                MapToDetailDto,
+                checkParams,
+                cancellationToken);
+
+            if (record is null)
+            {
+                return NotFound(new { message = $"Tow record '{id}' not found or you do not have permission to delete it." });
+            }
+        }
+
         var parameters = new[]
         {
             new SqlParameter("@TowRecordId", id)
@@ -268,6 +530,41 @@ public sealed class TowRecordController : ControllerBase
             cancellationToken);
 
         return Ok(new { message = $"Tow record '{id}' deleted successfully." });
+    }
+
+    private async Task<string?> GetUserFacilityIdAsync(CancellationToken cancellationToken)
+    {
+        if (Request.Headers.TryGetValue("X-User-Id", out var userIdValues) && 
+            !string.IsNullOrWhiteSpace(userIdValues.ToString()))
+        {
+            var userId = userIdValues.ToString();
+            var user = await _spExecutor.QuerySingleOrDefaultAsync(
+                "sp_GetUserById",
+                reader => new {
+                    ImpoundFacilityId = reader.IsDBNull(reader.GetOrdinal("ImpoundFacilityId")) ? null : reader.GetString(reader.GetOrdinal("ImpoundFacilityId"))
+                },
+                new[] { new SqlParameter("@UserAccountId", userId) },
+                cancellationToken);
+
+            return user?.ImpoundFacilityId;
+        }
+
+        if (Request.Headers.TryGetValue("X-Username", out var usernameValues) && 
+            !string.IsNullOrWhiteSpace(usernameValues.ToString()))
+        {
+            var username = usernameValues.ToString();
+            var user = await _spExecutor.QuerySingleOrDefaultAsync(
+                "sp_GetUserByUsername",
+                reader => new {
+                    ImpoundFacilityId = reader.IsDBNull(reader.GetOrdinal("ImpoundFacilityId")) ? null : reader.GetString(reader.GetOrdinal("ImpoundFacilityId"))
+                },
+                new[] { new SqlParameter("@Username", username) },
+                cancellationToken);
+
+            return user?.ImpoundFacilityId;
+        }
+
+        return null;
     }
 
     private static TowRecordDetailDto MapToDetailDto(SqlDataReader reader) => new()

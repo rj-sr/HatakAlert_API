@@ -9,7 +9,9 @@ public record CreateTowRecordRequest(
     double Longitude,
     double Latitude,
     string PhotoEvidenceUrl,
-    decimal TotalFineAmount);
+    decimal TotalFineAmount,
+    string? PhotoBase64 = null,
+    string? PhotoExtension = null);
 
 public record UpdateTowStatusRequest(
     int TowStatusId,
