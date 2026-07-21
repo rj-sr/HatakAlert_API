@@ -14,6 +14,12 @@ public sealed class ApplicationConfig : IApplicationConfig
 
     public string SqlConnectionString => GetRequiredSecret(SecretKeys.SqlConnectionString);
 
+    public string OpenAiApiKey => GetRequiredSecret(SecretKeys.OpenAiApiKey);
+
+    public string OpenAiModel => _configuration[SecretKeys.OpenAiModel] ?? "gpt-4o-mini";
+
+    public string? OpenAiBaseUrl => _configuration[SecretKeys.OpenAiBaseUrl];
+
     public int SqlCommandTimeoutSeconds
     {
         get
