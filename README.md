@@ -31,6 +31,29 @@ Do not paste real credentials into tracked configuration files, source code, com
 
 For deployed environments, provide the same setting through the environment variable `ConnectionStrings__DefaultConnection` or another ASP.NET Core configuration provider.
 
+### eGovPay
+
+The eGovPay API token is server-only. Configure it with user secrets instead of placing it in the mobile app or `appsettings.json`:
+
+```powershell
+dotnet user-secrets set "EGovPay:ApiToken" "test_YOUR_TOKEN" --project HatakAlert_API/HatakAlert_API.csproj
+```
+
+Set these non-secret values in local configuration or through environment variables:
+
+- `EGovPay:BaseUrl` - the eGovPay API base URL supplied for your environment.
+- `EGovPay:SettlementTemplateUuid` - the settlement template UUID assigned to HatakAlert.
+- `EGovPay:RedirectUrl` - the absolute URL eGovPay opens after checkout.
+- `EGovPay:CallbackUrl` - the absolute Hatak API URL registered for transaction status notifications.
+
+The mobile-facing routes are:
+
+- `POST /api/tows/{id}/payments` - generates the hosted checkout link. The API reads the amount from the tow record and creates the HMAC digest.
+- `GET /api/tows/{id}/payments/{transactionUuid}` - retrieves the latest transaction details from eGovPay.
+- `PUT /api/tows/{id}/payments/{transactionUuid}/void` - voids a transaction after verifying it belongs to the tow record.
+
+The attached eGovPay documentation identifies the callback URL as required but does not define its request body or signature. Add the callback handler only after eGovPay supplies that contract; do not mark a tow record paid from unverified mobile input.
+
 ## Run
 
 ```powershell

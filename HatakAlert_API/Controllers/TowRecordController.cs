@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.Data.SqlClient;
 using HatakAlert_API.Data;
 using HatakAlert_API.Models;
+using HatakAlert_API.Services;
 
 namespace HatakAlert_API.Controllers;
 
@@ -11,10 +12,132 @@ namespace HatakAlert_API.Controllers;
 public sealed class TowRecordController : ControllerBase
 {
     private readonly ISqlStoredProcedureExecutor _spExecutor;
+    private readonly IEGovPayClient _eGovPayClient;
 
-    public TowRecordController(ISqlStoredProcedureExecutor spExecutor)
+    public TowRecordController(
+        ISqlStoredProcedureExecutor spExecutor,
+        IEGovPayClient eGovPayClient)
     {
         _spExecutor = spExecutor;
+        _eGovPayClient = eGovPayClient;
+    }
+
+    /// <summary>
+    /// Create an eGovPay hosted checkout session using the amount stored for the tow record.
+    /// </summary>
+    [HttpPost("{id}/payments")]
+    public async Task<IActionResult> CreatePaymentSession(
+        string id,
+        [FromBody] CreateEGovPayPaymentRequest request,
+        CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(id))
+        {
+            return BadRequest(new { message = "TowRecordId is required." });
+        }
+
+        if (request is null)
+        {
+            return BadRequest(new { message = "Invalid payment session request payload." });
+        }
+
+        var towRecord = await GetTowRecordAsync(id, cancellationToken);
+        if (towRecord is null)
+        {
+            return NotFound(new { message = $"Tow record not found for ID '{id}'." });
+        }
+
+        if (towRecord.IsPaid == true)
+        {
+            return Conflict(new { message = $"Tow record '{id}' is already paid." });
+        }
+
+        if (towRecord.TotalFineAmount <= 0)
+        {
+            return UnprocessableEntity(new { message = "The tow record does not have a payable amount." });
+        }
+
+        var transactionId = CreateMerchantTransactionId(id);
+        var items = new[]
+        {
+            new EGovPayItem($"HatakAlert tow charges - {towRecord.PlateNumber}", towRecord.TotalFineAmount)
+        };
+
+        var gatewayResponse = await _eGovPayClient.CreateTransactionAsync(
+            transactionId,
+            towRecord.TotalFineAmount,
+            items,
+            request,
+            cancellationToken);
+
+        if (!gatewayResponse.IsSuccessStatusCode)
+        {
+            return ToGatewayActionResult(gatewayResponse);
+        }
+
+        if (!TryReadCreatedTransaction(gatewayResponse.Payload, out var paymentUuid, out var checkoutUrl, out var refNo))
+        {
+            return StatusCode(502, new { message = "eGovPay returned an invalid create-transaction response." });
+        }
+
+        return StatusCode(StatusCodes.Status201Created, new EGovPayPaymentSessionResponse(
+            TowRecordId: id,
+            TransactionId: transactionId,
+            PaymentUuid: paymentUuid,
+            CheckoutUrl: checkoutUrl,
+            ReferenceNumber: refNo));
+    }
+
+    /// <summary>
+    /// Fetch the latest eGovPay status for a transaction.
+    /// </summary>
+    [HttpGet("{id}/payments/{transactionUuid:guid}")]
+    public async Task<IActionResult> GetPaymentStatus(
+        string id,
+        Guid transactionUuid,
+        CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(id))
+        {
+            return BadRequest(new { message = "TowRecordId is required." });
+        }
+
+        var gatewayResponse = await _eGovPayClient.GetTransactionAsync(transactionUuid, cancellationToken);
+        if (gatewayResponse.IsSuccessStatusCode && !TransactionBelongsToTowRecord(gatewayResponse.Payload, id))
+        {
+            return NotFound(new { message = $"Payment transaction was not found for tow record '{id}'." });
+        }
+
+        return ToGatewayActionResult(gatewayResponse);
+    }
+
+    /// <summary>
+    /// Void an eGovPay transaction that has not been completed.
+    /// </summary>
+    [HttpPut("{id}/payments/{transactionUuid:guid}/void")]
+    public async Task<IActionResult> VoidPayment(
+        string id,
+        Guid transactionUuid,
+        CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(id))
+        {
+            return BadRequest(new { message = "TowRecordId is required." });
+        }
+
+        var statusResponse = await _eGovPayClient.GetTransactionAsync(transactionUuid, cancellationToken);
+        if (!statusResponse.IsSuccessStatusCode)
+        {
+            return ToGatewayActionResult(statusResponse);
+        }
+
+        if (!TransactionBelongsToTowRecord(statusResponse.Payload, id))
+        {
+            return NotFound(new { message = $"Payment transaction was not found for tow record '{id}'." });
+        }
+
+        var voidResponse = await _eGovPayClient.VoidTransactionAsync(transactionUuid, cancellationToken);
+        return ToGatewayActionResult(voidResponse);
     }
 
     /// <summary>
@@ -322,4 +445,95 @@ public sealed class TowRecordController : ControllerBase
         IsPaid = reader.IsDBNull(reader.GetOrdinal("IsPaid")) ? null : reader.GetBoolean(reader.GetOrdinal("IsPaid")),
         PaidAt = reader.IsDBNull(reader.GetOrdinal("PaidAt")) ? null : reader.GetDateTime(reader.GetOrdinal("PaidAt"))
     };
+
+    private Task<TowRecordDetailDto?> GetTowRecordAsync(string id, CancellationToken cancellationToken)
+    {
+        var parameters = new[] { new SqlParameter("@TowRecordId", id) };
+        return _spExecutor.QuerySingleOrDefaultAsync(
+            "sp_GetTowRecordById",
+            MapToDetailDto,
+            parameters,
+            cancellationToken);
+    }
+
+    private IActionResult ToGatewayActionResult(EGovPayGatewayResponse response)
+    {
+        if (response.Payload is { } payload)
+        {
+            return StatusCode((int)response.StatusCode, payload);
+        }
+
+        return StatusCode((int)response.StatusCode, new
+        {
+            message = "eGovPay returned a non-JSON response.",
+            gatewayResponse = response.RawBody
+        });
+    }
+
+    private static string CreateMerchantTransactionId(string towRecordId)
+    {
+        return $"HATAK-{GetTransactionRecordPart(towRecordId)}-{Guid.NewGuid():N}";
+    }
+
+    private static bool TransactionBelongsToTowRecord(
+        System.Text.Json.JsonElement? payload,
+        string towRecordId)
+    {
+        if (payload is not { ValueKind: System.Text.Json.JsonValueKind.Object } root ||
+            !root.TryGetProperty("data", out var data) ||
+            !data.TryGetProperty("txnid", out var transactionIdElement))
+        {
+            return false;
+        }
+
+        var expectedPrefix = $"HATAK-{GetTransactionRecordPart(towRecordId)}-";
+        return transactionIdElement.GetString()?.StartsWith(expectedPrefix, StringComparison.Ordinal) == true;
+    }
+
+    private static string GetTransactionRecordPart(string towRecordId)
+    {
+        var safeTowRecordId = SanitizeTowRecordId(towRecordId);
+        return string.IsNullOrWhiteSpace(safeTowRecordId) ? "TOW" : safeTowRecordId;
+    }
+
+    private static string SanitizeTowRecordId(string towRecordId) =>
+        new(towRecordId
+            .Where(character => char.IsLetterOrDigit(character) || character is '-' or '_')
+            .ToArray());
+
+    private static bool TryReadCreatedTransaction(
+        System.Text.Json.JsonElement? payload,
+        out Guid paymentUuid,
+        out string checkoutUrl,
+        out string? referenceNumber)
+    {
+        paymentUuid = Guid.Empty;
+        checkoutUrl = string.Empty;
+        referenceNumber = null;
+
+        if (payload is not { ValueKind: System.Text.Json.JsonValueKind.Object } root ||
+            !root.TryGetProperty("data", out var data) ||
+            !data.TryGetProperty("uuid", out var uuidElement) ||
+            !Guid.TryParse(uuidElement.GetString(), out paymentUuid) ||
+            !data.TryGetProperty("url", out var urlElement))
+        {
+            return false;
+        }
+
+        var url = urlElement.GetString();
+        if (string.IsNullOrWhiteSpace(url))
+        {
+            return false;
+        }
+
+        checkoutUrl = url;
+
+        if (data.TryGetProperty("channel", out var channel) &&
+            channel.TryGetProperty("refno", out var refNoElement))
+        {
+            referenceNumber = refNoElement.GetString();
+        }
+
+        return true;
+    }
 }

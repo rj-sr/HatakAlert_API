@@ -6,6 +6,7 @@ using HatakAlert_API.Data;
 using HatakAlert_API.Agents.Orchestrator;
 using HatakAlert_API.Agents.SubAgents;
 using HatakAlert_API.Agents;
+using HatakAlert_API.Services;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -14,6 +15,7 @@ builder.Services.AddControllers();
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen();
 builder.Services.AddHttpClient();
+builder.Services.AddHttpClient<IEGovPayClient, EGovPayClient>();
 
 // Register strongly-typed app settings config
 builder.Services.AddSingleton<IApplicationConfig, ApplicationConfig>();

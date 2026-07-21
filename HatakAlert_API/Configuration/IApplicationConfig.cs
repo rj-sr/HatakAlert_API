@@ -11,4 +11,14 @@ public interface IApplicationConfig
     string OpenAiModel { get; }
 
     string? OpenAiBaseUrl { get; }
+
+    string EGovPayBaseUrl { get; }
+
+    string EGovPayApiToken { get; }
+
+    Guid EGovPaySettlementTemplateUuid { get; }
+
+    string EGovPayRedirectUrl { get; }
+
+    string EGovPayCallbackUrl { get; }
 }

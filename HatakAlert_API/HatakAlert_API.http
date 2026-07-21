@@ -1,6 +1,23 @@
 @HatakAlert_API_HostAddress = http://localhost:5177
 
-GET {{HatakAlert_API_HostAddress}}/weatherforecast/
+@TowRecordId = TOW-0001
+@TransactionUuid = 00000000-0000-0000-0000-000000000000
+
+POST {{HatakAlert_API_HostAddress}}/api/tows/{{TowRecordId}}/payments
+Content-Type: application/json
+
+{
+  "mobile": "09XXXXXXXXX",
+  "email": "payer@example.com",
+  "name": "Juan Dela Cruz"
+}
+
+###
+
+GET {{HatakAlert_API_HostAddress}}/api/tows/{{TowRecordId}}/payments/{{TransactionUuid}}
 Accept: application/json
 
 ###
+
+PUT {{HatakAlert_API_HostAddress}}/api/tows/{{TowRecordId}}/payments/{{TransactionUuid}}/void
+Accept: application/json
