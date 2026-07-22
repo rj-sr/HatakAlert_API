@@ -6,6 +6,9 @@ using HatakAlert_API.Data;
 using HatakAlert_API.Agents.Orchestrator;
 using HatakAlert_API.Agents.SubAgents;
 using HatakAlert_API.Agents;
+using HatakAlert_API.Services;
+using HatakAlert_API.Models;
+using Microsoft.AspNetCore.Identity;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -14,6 +17,23 @@ builder.Services.AddControllers();
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen();
 builder.Services.AddHttpClient();
+builder.Services.AddHttpClient<ILtoVehicleClient, LtoVehicleClient>(client =>
+{
+    var baseUrl = builder.Configuration["MockLto:BaseUrl"] ?? "https://mocklto-api.onrender.com/";
+    client.BaseAddress = new Uri(baseUrl.TrimEnd('/') + "/");
+    client.Timeout = TimeSpan.FromSeconds(15);
+});
+builder.Services.AddHttpClient<IEGovPayClient, EGovPayClient>();
+builder.Services.AddHttpClient<IEVerifyClient, EVerifyClient>((services, client) =>
+{
+    var config = services.GetRequiredService<IApplicationConfig>();
+    client.BaseAddress = new Uri(config.EVerifyBaseUrl.TrimEnd('/') + "/");
+    client.Timeout = TimeSpan.FromSeconds(30);
+});
+builder.Services.AddSingleton<ICitizenSessionStore, CitizenSessionStore>();
+builder.Services.AddScoped<ICitizenAccountRepository, CitizenAccountRepository>();
+builder.Services.AddScoped<ICitizenAuthService, CitizenAuthService>();
+builder.Services.AddSingleton<IPasswordHasher<CitizenAccount>, PasswordHasher<CitizenAccount>>();
 
 // Register strongly-typed app settings config
 builder.Services.AddSingleton<IApplicationConfig, ApplicationConfig>();
@@ -70,7 +90,29 @@ if (app.Environment.IsDevelopment())
 }
 
 app.UseHttpsRedirection();
+app.UseStaticFiles();
+app.Use(async (context, next) =>
+{
+    if (context.Request.Path.StartsWithSegments("/api/mobile"))
+    {
+        var authorization = context.Request.Headers.Authorization.ToString();
+        var token = authorization.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase)
+            ? authorization[7..].Trim()
+            : string.Empty;
+        var session = context.RequestServices.GetRequiredService<ICitizenSessionStore>().Get(token);
+        if (session is null)
+        {
+            context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+            await context.Response.WriteAsJsonAsync(new { message = "Please log in again." });
+            return;
+        }
+        context.Items[nameof(CitizenSession)] = session;
+    }
+    await next();
+});
 app.UseAuthorization();
 app.MapControllers();
+app.MapGet("/health", () => Results.Ok(new { status = "healthy" }))
+    .ExcludeFromDescription();
 
 app.Run();

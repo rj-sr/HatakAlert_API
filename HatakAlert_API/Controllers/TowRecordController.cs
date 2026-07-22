@@ -567,7 +567,7 @@ public sealed class TowRecordController : ControllerBase
         return null;
     }
 
-    private static TowRecordDetailDto MapToDetailDto(SqlDataReader reader) => new()
+    internal static TowRecordDetailDto MapToDetailDto(SqlDataReader reader) => new()
     {
         TowRecordId = reader.GetString(reader.GetOrdinal("TowRecordId")),
         PlateNumber = reader.GetString(reader.GetOrdinal("PlateNumber")),

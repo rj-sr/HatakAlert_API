@@ -40,3 +40,28 @@ dotnet run --project HatakAlert_API/HatakAlert_API.csproj
 In Development, Swagger UI is available at `https://localhost:7263/swagger` using the HTTPS launch profile.
 
 The default stored-procedure command timeout is configured through `Database:CommandTimeoutSeconds` in `appsettings.json`.
+
+## Mobile API
+
+The MAUI app consumes the mobile backend-for-frontend routes under `/api/mobile`. These routes combine Hatak tow data with the configured MockLTO service and only return the vehicle fields needed by the app.
+
+Set `MockLto:BaseUrl` when MockLTO is not hosted at the default URL in `appsettings.json`.
+
+The available mobile routes cover verification, home/recent activity, tracked vehicles, plate search, tow summary, map, full details, route, evidence, release instructions, status history, payment details, notifications, and eGovPay checkout/status.
+
+### eGovPay configuration
+
+Keep the API token on the server:
+
+```powershell
+dotnet user-secrets set "EGovPay:ApiToken" "YOUR_TOKEN" --project HatakAlert_API/HatakAlert_API.csproj
+```
+
+Configure these non-secret values through configuration or environment variables:
+
+- `EGovPay:BaseUrl`
+- `EGovPay:SettlementTemplateUuid`
+- `EGovPay:RedirectUrl`
+- `EGovPay:CallbackUrl`
+
+If they are not configured, the payment-session endpoint returns HTTP 503 while the rest of the mobile API remains available.
