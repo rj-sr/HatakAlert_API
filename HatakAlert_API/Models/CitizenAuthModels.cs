@@ -28,10 +28,10 @@ public sealed record CitizenAccount(
     DateTime CreatedAtUtc);
 
 public sealed record VerifiedNationalIdentity(
-    string FullName,
+    string? FullName,
     string? FirstName,
     string? MiddleName,
     string? LastName,
     string? Suffix,
-    string? Pcn,
+    string Pcn,
     string? Reference);

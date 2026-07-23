@@ -39,17 +39,17 @@ public sealed class EVerifyClient(HttpClient httpClient, IApplicationConfig conf
         var fullName = FindString(root, "full_name", "fullName", "name")
             ?? string.Join(' ', new[] { firstName, middleName, lastName, suffix }
                 .Where(value => !string.IsNullOrWhiteSpace(value)));
-
-        if (string.IsNullOrWhiteSpace(fullName))
-            throw new EVerifyException("The verified QR response did not include the holder's name.");
+        var pcn = FindString(root, "pcn", "philsys_card_number", "philsysCardNumber");
+        if (string.IsNullOrWhiteSpace(pcn))
+            throw new EVerifyException("The verified QR response did not include a PCN.");
 
         return new VerifiedNationalIdentity(
-            fullName.Trim(),
+            string.IsNullOrWhiteSpace(fullName) ? null : fullName.Trim(),
             firstName,
             middleName,
             lastName,
             suffix,
-            FindString(root, "pcn", "philsys_card_number", "philsysCardNumber"),
+            pcn.Trim(),
             FindString(root, "reference", "reference_number", "referenceNumber"));
     }
 

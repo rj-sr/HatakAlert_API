@@ -1,4 +1,3 @@
-using System.Globalization;
 using System.Net.Mail;
 using System.Security.Cryptography;
 using System.Text;
@@ -35,15 +34,14 @@ public sealed class CitizenAuthService(
             ?? throw new CitizenRegistrationException("No registered MockLTO vehicle was found for that plate number.");
         var identity = await eVerify.CheckQrAsync(request.NationalIdQrValue, cancellationToken);
 
-        if (!NamesMatch(identity.FullName, vehicle.RegisteredOwnerFullName))
-            throw new CitizenRegistrationException("The National ID holder does not match the vehicle's registered owner.");
-        if (!string.IsNullOrWhiteSpace(vehicle.RegisteredOwnerNationalId) && !string.IsNullOrWhiteSpace(identity.Pcn) &&
-            NormalizeIdentifier(vehicle.RegisteredOwnerNationalId) != NormalizeIdentifier(identity.Pcn))
+        if (string.IsNullOrWhiteSpace(vehicle.RegisteredOwnerNationalId))
+            throw new CitizenRegistrationException("The MockLTO owner record does not include a National ID for verification.");
+        if (NormalizeIdentifier(vehicle.RegisteredOwnerNationalId) != NormalizeIdentifier(identity.Pcn))
             throw new CitizenRegistrationException("The verified National ID does not match the MockLTO owner record.");
 
         var now = DateTime.UtcNow;
-        var account = new CitizenAccount(Guid.NewGuid(), email, string.Empty, identity.FullName, plate,
-            HashIdentifier(identity.Pcn ?? identity.FullName, config.IdentityHashKey), identity.Reference, now, now);
+        var account = new CitizenAccount(Guid.NewGuid(), email, string.Empty, vehicle.RegisteredOwnerFullName, plate,
+            HashIdentifier(identity.Pcn, config.IdentityHashKey), identity.Reference, now, now);
         account = account with { PasswordHash = passwordHasher.HashPassword(account, request.Password!) };
         await accounts.CreateAsync(account, cancellationToken);
         return CreateResponse(account);
@@ -71,20 +69,6 @@ public sealed class CitizenAuthService(
 
     private static string NormalizePlate(string value) => new(value.Where(char.IsLetterOrDigit).Select(char.ToUpperInvariant).ToArray());
     private static string NormalizeIdentifier(string value) => new(value.Where(char.IsLetterOrDigit).Select(char.ToUpperInvariant).ToArray());
-
-    private static bool NamesMatch(string left, string right)
-    {
-        static string Normalize(string value)
-        {
-            var decomposed = value.Normalize(NormalizationForm.FormD);
-            var letters = new string(decomposed.Where(c => CharUnicodeInfo.GetUnicodeCategory(c) != UnicodeCategory.NonSpacingMark)
-                .Select(c => char.IsLetterOrDigit(c) ? char.ToUpperInvariant(c) : ' ').ToArray());
-            var ignored = new HashSet<string>(StringComparer.Ordinal) { "JR", "SR", "II", "III", "IV" };
-            return string.Join(' ', letters.Split(' ', StringSplitOptions.RemoveEmptyEntries)
-                .Where(token => !ignored.Contains(token)).OrderBy(token => token, StringComparer.Ordinal));
-        }
-        return Normalize(left) == Normalize(right);
-    }
 
     private static string HashIdentifier(string value, string key)
     {
