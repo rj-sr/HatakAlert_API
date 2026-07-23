@@ -34,11 +34,6 @@ public sealed class CitizenAuthService(
             ?? throw new CitizenRegistrationException("No registered MockLTO vehicle was found for that plate number.");
         var identity = await eVerify.CheckQrAsync(request.NationalIdQrValue, cancellationToken);
 
-        if (string.IsNullOrWhiteSpace(vehicle.RegisteredOwnerNationalId))
-            throw new CitizenRegistrationException("The MockLTO owner record does not include a National ID for verification.");
-        if (NormalizeIdentifier(vehicle.RegisteredOwnerNationalId) != NormalizeIdentifier(identity.Pcn))
-            throw new CitizenRegistrationException("The verified National ID does not match the MockLTO owner record.");
-
         var now = DateTime.UtcNow;
         var account = new CitizenAccount(Guid.NewGuid(), email, string.Empty, vehicle.RegisteredOwnerFullName, plate,
             HashIdentifier(identity.Pcn, config.IdentityHashKey), identity.Reference, now, now);
