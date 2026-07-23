@@ -30,6 +30,8 @@ public sealed class ApplicationConfig : IApplicationConfig
 
     public string EGovPayCallbackUrl => GetRequiredAbsoluteUrl(SecretKeys.EGovPayCallbackUrl);
 
+    public string EGovPayAppReturnUrl => GetRequiredAbsoluteUrl(SecretKeys.EGovPayAppReturnUrl);
+
     public string EVerifyBaseUrl => GetRequiredAbsoluteUrl(SecretKeys.EVerifyBaseUrl);
     public string EVerifyClientId => GetRequiredSecret(SecretKeys.EVerifyClientId);
     public string EVerifyClientSecret => GetRequiredSecret(SecretKeys.EVerifyClientSecret);

@@ -22,6 +22,8 @@ public interface IApplicationConfig
 
     string EGovPayCallbackUrl { get; }
 
+    string EGovPayAppReturnUrl { get; }
+
     string EVerifyBaseUrl { get; }
     string EVerifyClientId { get; }
     string EVerifyClientSecret { get; }

@@ -11,6 +11,7 @@ public static class SecretKeys
     public const string EGovPaySettlementTemplateUuid = "EGovPay:SettlementTemplateUuid";
     public const string EGovPayRedirectUrl = "EGovPay:RedirectUrl";
     public const string EGovPayCallbackUrl = "EGovPay:CallbackUrl";
+    public const string EGovPayAppReturnUrl = "EGovPay:AppReturnUrl";
     public const string EVerifyBaseUrl = "EVerify:BaseUrl";
     public const string EVerifyClientId = "EVerify:ClientId";
     public const string EVerifyClientSecret = "EVerify:ClientSecret";

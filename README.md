@@ -63,5 +63,22 @@ Configure these non-secret values through configuration or environment variables
 - `EGovPay:SettlementTemplateUuid`
 - `EGovPay:RedirectUrl`
 - `EGovPay:CallbackUrl`
+- `EGovPay:AppReturnUrl` (defaults to `hatakalert://payment/result`)
 
 If they are not configured, the payment-session endpoint returns HTTP 503 while the rest of the mobile API remains available.
+
+For a public API hosted at `https://api.example.gov.ph`, configure:
+
+```json
+{
+  "EGovPay": {
+    "RedirectUrl": "https://api.example.gov.ph/api/payments/egovpay/return",
+    "CallbackUrl": "https://api.example.gov.ph/api/payments/egovpay/callback",
+    "AppReturnUrl": "hatakalert://payment/result"
+  }
+}
+```
+
+The return endpoint redirects the browser to the app deep link. The callback endpoint
+does not trust callback status fields; it queries eGovPay using the server-side API token
+before acknowledging the notification.
